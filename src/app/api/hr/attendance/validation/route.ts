@@ -9,6 +9,7 @@ import {
   resolveAttendanceValidation,
   resolveAttendanceValidationAsOnLeave,
   resolveAttendanceValidationWithPunches,
+  reviewEmployeeAttendanceCorrection,
 } from "@/lib/attendance-data";
 
 export async function GET(request: NextRequest) {
@@ -55,8 +56,9 @@ export async function PATCH(request: NextRequest) {
 
   try {
     const body = (await request.json()) as {
-      action?: "bulk-resolve" | "bulk-auto-fill-punches" | "resolve-punches" | "mark-on-leave";
+      action?: "bulk-resolve" | "bulk-auto-fill-punches" | "resolve-punches" | "mark-on-leave" | "review-employee-correction";
       id?: string;
+      approve?: boolean;
       note?: string;
       morningIn?: string | null;
       morningOut?: string | null;
@@ -72,6 +74,11 @@ export async function PATCH(request: NextRequest) {
       dateFrom?: string;
       dateTo?: string;
     };
+
+    if (body.action === "review-employee-correction") {
+      const record = await reviewEmployeeAttendanceCorrection(auth.user, body);
+      return NextResponse.json({ record });
+    }
 
     if (body.action === "bulk-resolve") {
       const result = await bulkResolveAttendanceValidation(auth.user, {

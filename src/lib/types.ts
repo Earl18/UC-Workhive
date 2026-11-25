@@ -87,6 +87,7 @@ export type AttendanceRecord = {
 };
 
 export type AttendanceValidationFlag =
+  | "EMPLOYEE_CORRECTION_REVIEW"
   | "EMPLOYEE_NOT_FOUND"
   | "APPROVED_LEAVE_HAS_ATTENDANCE"
   | "OVERTIME_REQUIRES_CONFIRMATION"

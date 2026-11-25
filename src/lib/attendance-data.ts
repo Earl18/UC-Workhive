@@ -5,6 +5,7 @@ import { db } from "@/lib/db";
 import type { AuthenticatedPortalUser } from "@/lib/auth";
 import { parseAttendanceWorkbook, type ParsedAttendanceWorkbookPayload, type ParsedAttendanceWorkbookRow } from "@/lib/attendance-import";
 import type { AttendanceRecord, AttendanceValidationFlag, StaffCategory } from "@/lib/types";
+import { parseAttendanceCorrection, type AttendanceCorrection } from "@/lib/attendance-correction";
 import { getAttendanceCategoryFromRemarks } from "@/lib/attendance-remarks";
 import { DEFAULT_SYSTEM_SETTINGS } from "@/lib/system-settings";
 
@@ -114,6 +115,7 @@ type AttendanceLogRow = {
   requiresValidation: boolean;
   validationFlags: Prisma.JsonValue | null;
   validationStatus: string;
+  employeeCorrection?: Prisma.JsonValue | null;
   deletedAt: Date | null;
   deletedByName: string | null;
   deletedByUserId: string | null;
@@ -285,6 +287,8 @@ function buildEmployeeLookupKeys(employee: BasicEmployee) {
 
 function getValidationFlagLabel(flag: AttendanceValidationFlag) {
   switch (flag) {
+    case "EMPLOYEE_CORRECTION_REVIEW":
+      return "Employee attendance correction requires HR review";
     case "EMPLOYEE_NOT_FOUND":
       return "Employee not found in the system";
     case "OVERTIME_REQUIRES_CONFIRMATION":
@@ -328,6 +332,7 @@ function isPunchValidationFlag(flag: AttendanceValidationFlag) {
 
 function prioritizeValidationFlags(flags: AttendanceValidationFlag[]) {
   const priority: Record<AttendanceValidationFlag, number> = {
+    EMPLOYEE_CORRECTION_REVIEW: -1,
     MISSING_MORNING_IN: 0,
     MISSING_LUNCH_OUT: 1,
     MISSING_AFTERNOON_IN: 2,
@@ -887,8 +892,7 @@ async function fetchAvailableValidationMonths() {
   const rows = await db.$queryRaw<Array<{ monthKey: string }>>(Prisma.sql`
     SELECT DISTINCT a."monthKey"
     FROM "AttendanceLog" a
-    WHERE a."staffCategory" = 'Non-Teaching'
-      AND a."deletedAt" IS NULL
+    WHERE a."deletedAt" IS NULL
       AND (a."requiresValidation" = TRUE OR a."overtimeStatus" = 'Pending')
     ORDER BY a."monthKey" DESC
     LIMIT 36
@@ -926,7 +930,6 @@ type AttendanceValidationCountRow = {
 
 function buildValidationBaseConditions(monthKey?: string) {
   const conditions: Prisma.Sql[] = [
-    Prisma.sql`a."staffCategory" = 'Non-Teaching'`,
     Prisma.sql`a."deletedAt" IS NULL`,
     Prisma.sql`(a."requiresValidation" = TRUE OR a."overtimeStatus" = 'Pending')`,
   ];
@@ -1018,13 +1021,9 @@ function buildValidationWhere(filters: Pick<AttendanceQueryFilters, "employeeId"
 
   if (filters.date) {
     conditions.push(Prisma.sql`a."workDate" = ${toDateAtMidnight(filters.date)}::date`);
-  } else {
-    if (filters.dateFrom) {
-      conditions.push(Prisma.sql`a."workDate" >= ${toDateAtMidnight(filters.dateFrom)}::date`);
-    }
-    if (filters.dateTo) {
-      conditions.push(Prisma.sql`a."workDate" <= ${toDateAtMidnight(filters.dateTo)}::date`);
-    }
+  } else if (filters.dateFrom && filters.dateTo) {
+    conditions.push(Prisma.sql`a."workDate" >= ${toDateAtMidnight(filters.dateFrom)}::date`);
+    conditions.push(Prisma.sql`a."workDate" <= ${toDateAtMidnight(filters.dateTo)}::date`);
   }
 
   if (filters.ids?.length) {
@@ -1054,7 +1053,7 @@ async function fetchAttendanceValidationEmployees(monthKey?: string) {
     LIMIT 500
   `);
 
-  return rows.map((row) => {
+  const options = rows.map((row) => {
     if (row.employeeId) {
       return {
         id: `employee:${row.employeeId}`,
@@ -1068,6 +1067,7 @@ async function fetchAttendanceValidationEmployees(monthKey?: string) {
       name: `${sourceName} (Unknown employee)`,
     };
   });
+  return Array.from(new Map(options.map((option) => [option.id, option] as const)).values());
 }
 
 async function fetchAttendanceValidationIssues(monthKey?: string) {
@@ -1171,6 +1171,7 @@ async function fetchAttendanceValidationPage(monthKey: string | undefined, filte
       filtered."requiresValidation",
       filtered."validationFlags",
       filtered."validationStatus",
+      filtered."employeeCorrection",
       filtered."deletedAt",
       filtered."deletedByName",
       filtered."deletedByUserId",
@@ -1207,6 +1208,7 @@ async function fetchAttendanceValidationPage(monthKey: string | undefined, filte
         a."requiresValidation",
         a."validationFlags",
         a."validationStatus",
+        a."employeeCorrection",
         a."deletedAt",
         a."deletedByName",
         a."deletedByUserId",
@@ -1530,6 +1532,7 @@ async function fetchAttendanceLogRowsForExport(monthKey: string | undefined, fil
       a."requiresValidation",
       a."validationFlags",
       a."validationStatus",
+      a."employeeCorrection",
       a."deletedAt",
       a."deletedByName",
       a."deletedByUserId",
@@ -2026,6 +2029,7 @@ function toAttendanceRow(record: AttendanceLogRow) {
     overtimeStatus: (record.overtimeStatus as AttendanceRecord["overtimeStatus"]) ?? "Not Required",
     validationFlags: flags,
     validationStatus: record.validationStatus === "Resolved" ? "Resolved" : "Pending",
+    employeeCorrection: parseAttendanceCorrection(record.employeeCorrection),
     overtimeDecisionBy: record.overtimeDecisionBy,
     overtimeDecisionAt: record.overtimeDecisionAt ? record.overtimeDecisionAt.toISOString() : null,
     overtimeDecisionNote: record.overtimeDecisionNote,
@@ -2754,6 +2758,7 @@ async function fetchAttendanceLogById(id: string) {
       a."requiresValidation",
       a."validationFlags",
       a."validationStatus",
+      a."employeeCorrection",
       a."deletedAt",
       a."deletedByName",
       a."deletedByUserId",
@@ -2790,6 +2795,8 @@ type AttendanceEditInput = {
   afternoonIn?: string | null;
   afternoonOut?: string | null;
   markHalfDay?: boolean;
+  employeeCorrectionReviewer?: string;
+  employeeCorrectionReviewNote?: string;
 };
 
 export async function updateAttendanceRecordTimes(
@@ -2806,6 +2813,13 @@ export async function updateAttendanceRecordTimes(
   }
   if (existing.deletedAt) {
     throw new Error("Deleted attendance records cannot be edited.");
+  }
+  const pendingCorrection = parseAttendanceCorrection(existing.employeeCorrection);
+  if (pendingCorrection?.status === "Pending" && !input.employeeCorrectionReviewer) {
+    throw new Error("Review the employee correction request before editing this attendance record.");
+  }
+  if (input.employeeCorrectionReviewer && pendingCorrection?.status !== "Pending") {
+    throw new Error("This employee correction is no longer pending.");
   }
 
   const date = format(existing.workDate, "yyyy-MM-dd");
@@ -2835,14 +2849,20 @@ export async function updateAttendanceRecordTimes(
   const resolvedHalfDayFlags = input.markHalfDay
     ? derived.validationFlags.filter((flag) => flag !== "POSSIBLE_HALF_DAY")
     : derived.validationFlags;
+  if (input.employeeCorrectionReviewer && resolvedHalfDayFlags.some((flag) => isPunchValidationFlag(flag) || flag === "POSSIBLE_HALF_DAY")) {
+    throw new Error("The proposed times still have incomplete punches or a possible half day. Reject the request or ask the employee to correct it.");
+  }
   const nextRequiresValidation = resolvedHalfDayFlags.length > 0;
   const nextValidationStatus = nextRequiresValidation ? "Pending" : "Resolved";
   const nextRemarks = derived.remarks;
-  const nextResolutionNote = input.markHalfDay && !nextRequiresValidation
-    ? "Half-day attendance confirmed by HR."
+  const nextResolutionNote = !nextRequiresValidation
+    ? input.employeeCorrectionReviewer ? "Employee attendance correction approved by HR." : input.markHalfDay ? "Half-day attendance confirmed by HR." : null
+    : null;
+  const reviewedCorrection: AttendanceCorrection | null = input.employeeCorrectionReviewer && pendingCorrection
+    ? { ...pendingCorrection, status: "Approved", reviewedBy: input.employeeCorrectionReviewer, reviewedAt: new Date().toISOString(), reviewNote: input.employeeCorrectionReviewNote ?? "" }
     : null;
 
-  await db.$executeRaw(Prisma.sql`
+  const changed = await db.$executeRaw(Prisma.sql`
     UPDATE "AttendanceLog"
     SET
       "morningIn" = ${morningIn},
@@ -2865,12 +2885,16 @@ export async function updateAttendanceRecordTimes(
       "requiresValidation" = ${nextRequiresValidation},
       "validationFlags" = CAST(${JSON.stringify(resolvedHalfDayFlags)} AS jsonb),
       "validationStatus" = ${nextValidationStatus},
-      "validationResolvedBy" = ${input.markHalfDay && !nextRequiresValidation ? user.name : null},
-      "validationResolvedAt" = ${input.markHalfDay && !nextRequiresValidation ? Prisma.sql`NOW()` : null},
+      "employeeCorrection" = ${reviewedCorrection ? Prisma.sql`CAST(${JSON.stringify(reviewedCorrection)} AS jsonb)` : Prisma.sql`"employeeCorrection"`},
+      "validationResolvedBy" = ${!nextRequiresValidation ? user.name : null},
+      "validationResolvedAt" = ${!nextRequiresValidation ? Prisma.sql`NOW()` : null},
       "validationResolutionNote" = ${nextResolutionNote},
       "updatedAt" = NOW()
     WHERE "id" = ${input.id}
+      ${input.employeeCorrectionReviewer ? Prisma.sql`AND "employeeCorrection"->>'status' = 'Pending' AND "deletedAt" IS NULL AND "overtimeStatus" = ${existing.overtimeStatus}` : Prisma.empty}
   `);
+  if (changed === 0) throw new Error("Attendance changed while the correction was being reviewed. Reload and try again.");
+  invalidateAttendanceMetadataCache();
 
   const updated = await fetchAttendanceLogById(input.id);
   if (!updated) {
@@ -3260,9 +3284,7 @@ async function buildHrAttendanceReportPayload(filters: AttendanceQueryFilters, m
 
 async function buildAttendanceValidationFiltersPayload(requestedMonth: string | undefined) {
   const availableMonths = await fetchAvailableValidationMonths();
-  const effectiveMonth = requestedMonth && availableMonths.includes(requestedMonth)
-    ? requestedMonth
-    : (availableMonths[0] ?? requestedMonth ?? undefined);
+  const effectiveMonth = requestedMonth;
 
   const [employees, issues] = await Promise.all([
     fetchAttendanceValidationEmployees(effectiveMonth),
@@ -3280,11 +3302,14 @@ async function buildAttendanceValidationFiltersPayload(requestedMonth: string | 
 
 async function buildAttendanceValidationDashboardPayload(filters: AttendanceQueryFilters, requestedMonth: string | undefined, page: number, pageSize: number) {
   const availableMonths = await fetchAvailableValidationMonths();
-  const effectiveMonth = requestedMonth && availableMonths.includes(requestedMonth)
-    ? requestedMonth
-    : (availableMonths[0] ?? requestedMonth ?? undefined);
+  const hasDateScope = Boolean(filters.date || (filters.dateFrom && filters.dateTo) || filters.issue === "flag:EMPLOYEE_CORRECTION_REVIEW");
+  const effectiveMonth = requestedMonth ?? (hasDateScope ? undefined : availableMonths[0]);
 
-  await synchronizeStoredAttendanceDerivedFields(effectiveMonth, { month: effectiveMonth });
+  await synchronizeStoredAttendanceDerivedFields(effectiveMonth, {
+    date: filters.date,
+    dateFrom: filters.dateFrom && filters.dateTo ? filters.dateFrom : undefined,
+    dateTo: filters.dateFrom && filters.dateTo ? filters.dateTo : undefined,
+  });
 
   const [employees, issues, counts, pageData, scopedTotalRecords] = await Promise.all([
     fetchAttendanceValidationEmployees(effectiveMonth),
@@ -3391,6 +3416,7 @@ async function fetchAttendanceValidationPreviewRows(monthKey: string | undefined
       a."requiresValidation",
       a."validationFlags",
       a."validationStatus",
+      a."employeeCorrection",
       a."deletedAt",
       a."deletedByName",
       a."deletedByUserId",
@@ -3454,11 +3480,14 @@ export async function previewAttendanceValidationBulkResolve(filters: Attendance
 
   const requestedMonth = filters.month && /^\d{4}-\d{2}$/.test(filters.month) ? filters.month : undefined;
   const availableMonths = await fetchAvailableValidationMonths();
-  const effectiveMonth = requestedMonth && availableMonths.includes(requestedMonth)
-    ? requestedMonth
-    : (availableMonths[0] ?? requestedMonth ?? undefined);
+  const hasDateScope = Boolean(filters.date || (filters.dateFrom && filters.dateTo) || filters.issue === "flag:EMPLOYEE_CORRECTION_REVIEW");
+  const effectiveMonth = requestedMonth ?? (hasDateScope ? undefined : availableMonths[0]);
 
-  await synchronizeStoredAttendanceDerivedFields(effectiveMonth, { month: effectiveMonth });
+  await synchronizeStoredAttendanceDerivedFields(effectiveMonth, {
+    date: filters.date,
+    dateFrom: filters.dateFrom && filters.dateTo ? filters.dateFrom : undefined,
+    dateTo: filters.dateFrom && filters.dateTo ? filters.dateTo : undefined,
+  });
 
   const previewRows = await fetchAttendanceValidationPreviewRows(effectiveMonth, filters);
   const records = previewRows.map((record) => {
@@ -3468,7 +3497,8 @@ export async function previewAttendanceValidationBulkResolve(filters: Attendance
       validationFlagLabels: getDisplayValidationFlags(mapped.validationFlags ?? []).map(getValidationFlagLabel),
     };
   });
-  const blockedRecords = filters.issue === "overtime:pending" || filters.issue === "flag:APPROVED_LEAVE_HAS_ATTENDANCE" ? 0 : records.filter((record) => record.overtimeStatus === "Pending").length;
+  const blockedRecords = records.filter((record) => record.employeeCorrection?.status === "Pending"
+    || (filters.issue !== "overtime:pending" && filters.issue !== "flag:APPROVED_LEAVE_HAS_ATTENDANCE" && record.overtimeStatus === "Pending")).length;
 
   return {
     month: effectiveMonth ?? "all",
@@ -3486,6 +3516,9 @@ export async function bulkResolveAttendanceValidation(user: Pick<AuthenticatedPo
   const preview = await previewAttendanceValidationBulkResolve(filters);
   if (preview.totalRecords === 0) {
     throw new Error("No attendance records matched the selected bulk resolve filters.");
+  }
+  if (preview.records.some((record) => record.employeeCorrection?.status === "Pending")) {
+    throw new Error("Review employee attendance corrections individually before bulk resolving these records.");
   }
   if (preview.issue === "overtime:pending") {
     const updatedRecords: Awaited<ReturnType<typeof updateAttendanceOvertimeDecision>>[] = [];
@@ -3573,6 +3606,9 @@ export async function bulkResolveAttendanceValidationWithPunchAutoFill(user: Pic
   if (preview.totalRecords === 0) {
     throw new Error("No attendance records matched the selected bulk resolve filters.");
   }
+  if (preview.records.some((record) => record.employeeCorrection?.status === "Pending")) {
+    throw new Error("Review employee attendance corrections individually before auto-completing punches.");
+  }
   if (preview.blockedRecords > 0) {
     throw new Error("Some selected records still have pending overtime. Review those overtime items first.");
   }
@@ -3649,6 +3685,59 @@ export async function resolveAttendanceValidationWithPunches(
   return updateAttendanceRecordTimes(user, input);
 }
 
+export async function reviewEmployeeAttendanceCorrection(
+  user: Pick<AuthenticatedPortalUser, "id" | "name">,
+  input: { id?: string; approve?: boolean; note?: string },
+) {
+  if (!input.id) throw new Error("Attendance record id is required.");
+  const existing = await fetchAttendanceLogById(input.id);
+  if (!existing || existing.deletedAt) throw new Error("Attendance record not found.");
+  const correction = parseAttendanceCorrection(existing.employeeCorrection);
+  if (correction?.status !== "Pending") throw new Error("There is no pending employee correction for this record.");
+  if (typeof input.approve !== "boolean") throw new Error("Choose whether to approve or reject the correction.");
+  const note = normalizeText(input.note).slice(0, 1000);
+
+  if (input.approve === true) {
+    return updateAttendanceRecordTimes(user, {
+      id: input.id,
+      morningIn: correction.morningIn,
+      morningOut: correction.morningOut,
+      afternoonIn: correction.afternoonIn,
+      afternoonOut: correction.afternoonOut,
+      markHalfDay: correction.kind === "Half Day",
+      employeeCorrectionReviewer: user.name,
+      employeeCorrectionReviewNote: note,
+    });
+  }
+
+  const remainingFlags = parseJsonFlags(existing.validationFlags).filter((flag) => flag !== "EMPLOYEE_CORRECTION_REVIEW");
+  const stillPending = remainingFlags.length > 0 || existing.overtimeStatus === "Pending";
+  const rejectedCorrection: AttendanceCorrection = {
+    ...correction,
+    status: "Rejected",
+    reviewedBy: user.name,
+    reviewedAt: new Date().toISOString(),
+    reviewNote: note,
+  };
+  const changed = await db.$executeRaw(Prisma.sql`
+    UPDATE "AttendanceLog" SET
+      "employeeCorrection" = CAST(${JSON.stringify(rejectedCorrection)} AS jsonb),
+      "validationFlags" = CAST(${JSON.stringify(remainingFlags)} AS jsonb),
+      "requiresValidation" = ${remainingFlags.length > 0},
+      "validationStatus" = ${stillPending ? "Pending" : "Resolved"},
+      "validationResolvedBy" = ${stillPending ? null : user.name},
+      "validationResolvedAt" = ${stillPending ? Prisma.sql`NULL` : Prisma.sql`NOW()`},
+      "validationResolutionNote" = ${stillPending ? null : "Employee correction rejected; no other attendance issues remain."},
+      "updatedAt" = NOW()
+    WHERE "id" = ${input.id} AND "employeeCorrection"->>'status' = 'Pending'
+  `);
+  if (changed === 0) throw new Error("Correction changed while it was being reviewed. Reload and try again.");
+  invalidateAttendanceMetadataCache();
+  const updated = await fetchAttendanceLogById(input.id);
+  if (!updated) throw new Error("Attendance record could not be reloaded after review.");
+  return toAttendanceRow(updated);
+}
+
 export async function resolveAttendanceValidationAsOnLeave(user: Pick<AuthenticatedPortalUser, "name">, input: { id?: string }) {
   if (!input.id) {
     throw new Error("Attendance record id is required.");
@@ -3657,6 +3746,9 @@ export async function resolveAttendanceValidationAsOnLeave(user: Pick<Authentica
   const existing = await fetchAttendanceLogById(input.id);
   if (!existing) {
     throw new Error("Attendance record not found.");
+  }
+  if (parseAttendanceCorrection(existing.employeeCorrection)?.status === "Pending") {
+    throw new Error("Review the employee correction request first.");
   }
 
   await db.$executeRaw(Prisma.sql`
@@ -3705,6 +3797,9 @@ export async function resolveAttendanceValidation(user: Pick<AuthenticatedPortal
   }
   if (existing.overtimeStatus === "Pending") {
     throw new Error("Please decide the overtime request first before resolving this validation item.");
+  }
+  if (parseAttendanceCorrection(existing.employeeCorrection)?.status === "Pending") {
+    throw new Error("Review the employee correction request first.");
   }
 
   await db.$executeRaw(Prisma.sql`

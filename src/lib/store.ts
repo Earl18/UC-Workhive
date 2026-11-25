@@ -46,6 +46,7 @@ export type View =
   | "employee:dashboard"
   | "employee:profile"
   | "employee:attendance"
+  | "employee:attendance-validation"
   | "employee:time-clock"
   | "employee:leave"
   | "employee:holidays"
@@ -84,7 +85,7 @@ const DASHBOARD_VIEWS: Record<Role, View> = {
 
 const KNOWN_VIEWS = new Set<View>([
   "public:landing", "public:about", "public:careers", "public:privacy", "public:job-detail", "public:login", "public:forgot-password",
-  "employee:dashboard", "employee:profile", "employee:attendance", "employee:time-clock", "employee:leave", "employee:holidays", "employee:documents", "employee:notifications",
+  "employee:dashboard", "employee:profile", "employee:attendance", "employee:attendance-validation", "employee:time-clock", "employee:leave", "employee:holidays", "employee:documents", "employee:notifications",
   "hr:dashboard", "hr:employee-details", "hr:master-list", "hr:add-employee", "hr:attendance", "hr:attendance-validation", "hr:attendance-summary", "hr:tardiness", "hr:leave-management", "hr:leave-summary", "hr:job-postings", "hr:applications", "hr:interview-scheduling", "hr:interviews", "hr:video-conferencing", "hr:holidays", "hr:reports",
   "admin:dashboard", "admin:settings", "admin:feature-toggles", "admin:gps-zones", "admin:users", "admin:email-templates", "admin:audit-log",
 ]);

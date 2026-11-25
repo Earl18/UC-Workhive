@@ -282,7 +282,7 @@ export function JobDetailPage() {
                       {job.active ? <Send className="ml-1 h-4 w-4" /> : null}
                     </Button>
                   </DialogTrigger>
-                  <DialogContent className="w-[min(95vw,62rem)] max-h-[92vh] overflow-y-auto sm:max-w-4xl">
+                  <DialogContent showCloseButton={false} className="w-[min(95vw,62rem)] max-h-[92vh] overflow-y-auto sm:max-w-4xl">
                     <DialogHeader>
                       <DialogTitle className="text-xl text-primary">Apply for: {job.title}</DialogTitle>
                       <DialogDescription>

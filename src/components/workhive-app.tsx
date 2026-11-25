@@ -24,6 +24,7 @@ import { ForgotPasswordPage } from "@/components/pages/public/forgot-password";
 import { DashboardPage as EmpDashboard } from "@/components/pages/employee/dashboard";
 import { ProfilePage as EmpProfile } from "@/components/pages/employee/profile";
 import { AttendancePage as EmpAttendance } from "@/components/pages/employee/attendance";
+import { AttendanceValidationPage as EmpAttendanceValidation } from "@/components/pages/employee/attendance-validation";
 import { TimeClockPage as EmpTimeClock } from "@/components/pages/employee/time-clock";
 import { LeavePage as EmpLeave } from "@/components/pages/employee/leave";
 import { HolidaysPage as EmpHolidays } from "@/components/pages/employee/holidays";
@@ -387,6 +388,7 @@ function renderPortalView(view: string) {
     case "employee:dashboard": return <EmpDashboard />;
     case "employee:profile": return <EmpProfile />;
     case "employee:attendance": return <EmpAttendance />;
+    case "employee:attendance-validation": return <EmpAttendanceValidation />;
     case "employee:time-clock": return <EmpTimeClock />;
     case "employee:leave": return <EmpLeave />;
     case "employee:holidays": return <EmpHolidays />;

@@ -66,6 +66,7 @@ type PortalView =
   | "employee:profile"
   | "employee:time-clock"
   | "employee:attendance"
+  | "employee:attendance-validation"
   | "employee:leave"
   | "employee:holidays"
   | "employee:documents"
@@ -94,6 +95,7 @@ const VIEW_TOGGLE_KEY_MAP: Partial<Record<PortalView, keyof FeatureToggles>> = {
   "employee:profile": "employeeProfile",
   "employee:time-clock": "employeeTimeClock",
   "employee:attendance": "employeeAttendanceHistory",
+  "employee:attendance-validation": "employeeAttendanceHistory",
   "employee:leave": "employeeLeave",
   "employee:holidays": "employeeHolidays",
   "employee:documents": "employeeDocuments",
@@ -118,7 +120,7 @@ const VIEW_TOGGLE_KEY_MAP: Partial<Record<PortalView, keyof FeatureToggles>> = {
 };
 
 const DEFAULT_ROLE_VIEWS: Record<Role, PortalView[]> = {
-  employee: ["employee:dashboard", "employee:profile", "employee:time-clock", "employee:attendance", "employee:leave", "employee:holidays", "employee:documents", "employee:notifications"],
+  employee: ["employee:dashboard", "employee:profile", "employee:time-clock", "employee:attendance", "employee:attendance-validation", "employee:leave", "employee:holidays", "employee:documents", "employee:notifications"],
   hr: ["hr:dashboard", "hr:master-list", "hr:attendance", "hr:attendance-validation", "hr:attendance-summary", "hr:tardiness", "hr:leave-management", "hr:leave-summary", "hr:job-postings", "hr:applications", "hr:interview-scheduling", "hr:interviews", "hr:video-conferencing", "hr:holidays", "hr:reports"],
   admin: ["admin:dashboard"],
 };

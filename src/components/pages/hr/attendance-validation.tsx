@@ -2,6 +2,7 @@
 
 import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import type { AttendanceValidationFlag } from "@/lib/types";
+import type { AttendanceCorrection } from "@/lib/attendance-correction";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
 import { HexagonAvatar, HexagonBadge } from "@/components/shared/hexagon";
@@ -101,6 +102,7 @@ type ValidationResponse = {
     overtimeStatus?: "Not Required" | "Pending" | "Approved" | "Rejected";
     validationStatus?: "Pending" | "Resolved";
     validationFlags?: AttendanceValidationFlag[];
+    employeeCorrection?: AttendanceCorrection | null;
     validationFlagLabels: string[];
     requiresValidation: boolean;
   }>;
@@ -277,19 +279,22 @@ function matchesValidationRecordSearch(record: ValidationResponse["records"][num
 export function AttendanceValidationPage() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
-  const [month, setMonth] = useState("");
   const [employeeId, setEmployeeId] = useState("all");
   const [issueFilter, setIssueFilter] = useState("all");
   const [search, setSearch] = useState("");
   const [date, setDate] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
+  const activeDateFrom = dateFrom && dateTo ? dateFrom : "";
+  const activeDateTo = dateFrom && dateTo ? dateTo : "";
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
   const [bulkResolveOpen, setBulkResolveOpen] = useState(false);
   const [bulkAutoFillPrepared, setBulkAutoFillPrepared] = useState(false);
   const [selectedRecordIds, setSelectedRecordIds] = useState<string[]>([]);
   const [punchResolveRecord, setPunchResolveRecord] = useState<ValidationResponse["records"][number] | null>(null);
+  const [employeeCorrectionRecord, setEmployeeCorrectionRecord] = useState<ValidationResponse["records"][number] | null>(null);
+  const [employeeCorrectionNote, setEmployeeCorrectionNote] = useState("");
   const [punchResolveForm, setPunchResolveForm] = useState<PunchResolveFormState>({
     morningIn: "",
     morningOut: "",
@@ -298,11 +303,10 @@ export function AttendanceValidationPage() {
   });
 
   const validationMetaQuery = useQuery({
-    queryKey: ["hr-attendance-validation-meta", month],
+    queryKey: ["hr-attendance-validation-meta"],
     queryFn: async ({ signal }) => {
       const query = buildQueryString({
         metaOnly: "1",
-        month,
       });
       const response = await fetch(`/api/hr/attendance/validation?${query}`, { cache: "no-store", signal });
       return readValidationMetaResponse(response);
@@ -314,15 +318,14 @@ export function AttendanceValidationPage() {
   });
 
   const validationQuery = useQuery({
-    queryKey: ["hr-attendance-validation", month, employeeId, issueFilter, date, dateFrom, dateTo, page, pageSize],
+    queryKey: ["hr-attendance-validation", employeeId, issueFilter, date, activeDateFrom, activeDateTo, page, pageSize],
     queryFn: async ({ signal }) => {
       const query = buildQueryString({
-        month,
         employeeId: employeeId,
         issue: issueFilter,
         date,
-        dateFrom,
-        dateTo,
+        dateFrom: activeDateFrom,
+        dateTo: activeDateTo,
         page: String(page),
         pageSize: String(pageSize),
       });
@@ -350,6 +353,7 @@ export function AttendanceValidationPage() {
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["hr-attendance-validation"] });
+      void queryClient.invalidateQueries({ queryKey: ["hr-attendance-validation-meta"] });
       void queryClient.invalidateQueries({ queryKey: ["hr-attendance"] });
       toast({
         title: "Validation resolved",
@@ -363,6 +367,30 @@ export function AttendanceValidationPage() {
         variant: "destructive",
       });
     },
+  });
+
+  const employeeCorrectionMutation = useMutation({
+    mutationFn: async (approve: boolean) => {
+      if (!employeeCorrectionRecord) throw new Error("No correction selected.");
+      const response = await fetch("/api/hr/attendance/validation", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "review-employee-correction", id: employeeCorrectionRecord.id, approve, note: employeeCorrectionNote }),
+      });
+      const body = await parseJsonSafely<{ error?: string }>(response);
+      if (!response.ok) throw new Error(body.error ?? "Unable to review employee correction.");
+      return approve;
+    },
+    onSuccess: (approved) => {
+      setEmployeeCorrectionRecord(null);
+      setEmployeeCorrectionNote("");
+      void queryClient.invalidateQueries({ queryKey: ["hr-attendance-validation"] });
+      void queryClient.invalidateQueries({ queryKey: ["hr-attendance-validation-meta"] });
+      void queryClient.invalidateQueries({ queryKey: ["hr-attendance"] });
+      void queryClient.invalidateQueries({ queryKey: ["employee-attendance-validation"] });
+      toast({ title: approved ? "Correction approved" : "Correction rejected", description: approved ? "The proposed punches were applied to attendance." : "The recorded punches were kept unchanged." });
+    },
+    onError: (error) => toast({ title: "Unable to review correction", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" }),
   });
 
   const punchResolveMutation = useMutation({
@@ -384,6 +412,7 @@ export function AttendanceValidationPage() {
     onSuccess: (record) => {
       setPunchResolveRecord(null);
       void queryClient.invalidateQueries({ queryKey: ["hr-attendance-validation"] });
+      void queryClient.invalidateQueries({ queryKey: ["hr-attendance-validation-meta"] });
       void queryClient.invalidateQueries({ queryKey: ["hr-attendance"] });
       const stillHasPunchIssues = hasPunchValidationIssues(record.validationFlags ?? []);
       const savedAsHalfDay = record.remarks === "Half Day";
@@ -431,6 +460,7 @@ export function AttendanceValidationPage() {
       setBulkResolveOpen(false);
       setSelectedRecordIds([]);
       void queryClient.invalidateQueries({ queryKey: ["hr-attendance-validation"] });
+      void queryClient.invalidateQueries({ queryKey: ["hr-attendance-validation-meta"] });
       void queryClient.invalidateQueries({ queryKey: ["hr-attendance"] });
       toast({
         title: "Attendance marked on leave",
@@ -453,13 +483,12 @@ export function AttendanceValidationPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "bulk-resolve",
-          month,
           employeeId: employeeId,
           issue: issueFilter,
             ids: activeSelectedRecordIds,
           date,
-          dateFrom,
-          dateTo,
+          dateFrom: activeDateFrom,
+          dateTo: activeDateTo,
         }),
       });
       const body = await parseJsonSafely<{ resolvedCount: number; issueLabel: string; markedOnLeave?: boolean; error?: string }>(response);
@@ -473,6 +502,7 @@ export function AttendanceValidationPage() {
       setBulkResolveOpen(false);
       setSelectedRecordIds([]);
       void queryClient.invalidateQueries({ queryKey: ["hr-attendance-validation"] });
+      void queryClient.invalidateQueries({ queryKey: ["hr-attendance-validation-meta"] });
       void queryClient.invalidateQueries({ queryKey: ["hr-attendance"] });
       toast({
         title: "Bulk validation resolved",
@@ -495,13 +525,12 @@ export function AttendanceValidationPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "bulk-auto-fill-punches",
-          month,
           employeeId: employeeId,
           issue: issueFilter,
             ids: activeSelectedRecordIds,
           date,
-          dateFrom,
-          dateTo,
+          dateFrom: activeDateFrom,
+          dateTo: activeDateTo,
         }),
       });
       const body = await parseJsonSafely<{ updatedCount: number; resolvedCount: number; remainingCount: number; issueLabel: string; error?: string }>(response);
@@ -515,6 +544,7 @@ export function AttendanceValidationPage() {
       setBulkResolveOpen(false);
       setSelectedRecordIds([]);
       void queryClient.invalidateQueries({ queryKey: ["hr-attendance-validation"] });
+      void queryClient.invalidateQueries({ queryKey: ["hr-attendance-validation-meta"] });
       void queryClient.invalidateQueries({ queryKey: ["hr-attendance"] });
       toast({
         title: "Missing punches auto-completed",
@@ -547,6 +577,7 @@ export function AttendanceValidationPage() {
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ["hr-attendance-validation"] });
+      void queryClient.invalidateQueries({ queryKey: ["hr-attendance-validation-meta"] });
       void queryClient.invalidateQueries({ queryKey: ["hr-attendance"] });
       toast({
         title: "Overtime updated",
@@ -562,8 +593,8 @@ export function AttendanceValidationPage() {
     },
   });
 
-  const data = validationQuery.data;
-  const metaData = validationMetaQuery.data;
+  const data = validationQuery.isPlaceholderData ? undefined : validationQuery.data;
+  const metaData = validationMetaQuery.isPlaceholderData ? undefined : validationMetaQuery.data;
   const isOvertimeIssue = issueFilter === "overtime:pending";
   const isLeaveAttendanceIssue = issueFilter === "flag:APPROVED_LEAVE_HAS_ATTENDANCE";
   const filteredRecords = useMemo(() => {
@@ -575,7 +606,7 @@ export function AttendanceValidationPage() {
     return records.filter((record) => matchesValidationRecordSearch(record, trimmedSearch));
   }, [data?.records, search]);
   const selectableIdsForSelection = filteredRecords
-    .filter((record) => record.validationStatus !== "Resolved" && (isOvertimeIssue ? record.overtimeStatus === "Pending" : isLeaveAttendanceIssue ? true : record.overtimeStatus !== "Pending"))
+    .filter((record) => record.employeeCorrection?.status !== "Pending" && record.validationStatus !== "Resolved" && (isOvertimeIssue ? record.overtimeStatus === "Pending" : isLeaveAttendanceIssue ? true : record.overtimeStatus !== "Pending"))
     .map((record) => record.id);
   const activeSelectedRecordIds = selectableIdsForSelection.filter((id) => selectedRecordIds.includes(id));
 
@@ -583,17 +614,16 @@ export function AttendanceValidationPage() {
   const canBulkAutoFill = issueFilter === "flag:INCOMPLETE_PUNCHES";
 
   const bulkPreviewQuery = useQuery({
-    queryKey: ["hr-attendance-validation-bulk-preview", month, employeeId, issueFilter, date, dateFrom, dateTo, activeSelectedRecordIds.join(",")],
+    queryKey: ["hr-attendance-validation-bulk-preview", employeeId, issueFilter, date, activeDateFrom, activeDateTo, activeSelectedRecordIds.join(",")],
     queryFn: async ({ signal }) => {
       const params = new URLSearchParams();
       for (const [key, value] of Object.entries({
         bulkPreview: "1",
-        month,
         employeeId: employeeId,
         issue: issueFilter,
         date,
-        dateFrom,
-        dateTo,
+        dateFrom: activeDateFrom,
+        dateTo: activeDateTo,
       })) {
         const normalized = value.trim();
         if (normalized) {
@@ -621,17 +651,20 @@ export function AttendanceValidationPage() {
   }, [bulkAutoFillPrepared, bulkPreviewQuery.data?.records, canBulkAutoFill]);
 
 
-  const isValidationLoading = validationQuery.isLoading;
+  const isValidationLoading = validationQuery.isLoading || validationQuery.isPlaceholderData;
 
   if (validationQuery.error) {
     return <div className="p-6 text-muted-foreground">{validationQuery.error instanceof Error ? validationQuery.error.message : "Unable to load attendance validation."}</div>;
   }
 
   const records = filteredRecords;
-  const employeeOptions: FilterOption[] = [{ value: "all", label: "All validation items" }, ...((metaData?.employees ?? data?.employees ?? []).map((employee) => ({ value: employee.id, label: employee.name })))];
+  const employeeOptions: FilterOption[] = Array.from(new Map([
+    { value: "all", label: "All validation items" },
+    ...((metaData?.employees ?? data?.employees ?? []).map((employee) => ({ value: employee.id, label: employee.name }))),
+  ].map((option) => [option.value, option] as const)).values());
   const issueOptions: FilterOption[] = [{ value: "all", label: "All issues" }, ...((metaData?.issues ?? data?.issues ?? []))];
   const selectedIssueLabel = issueOptions.find((option) => option.value === issueFilter)?.label ?? "Selected issue";
-  const selectableRecords = records.filter((record) => record.validationStatus !== "Resolved" && (isOvertimeIssue ? record.overtimeStatus === "Pending" : isLeaveAttendanceIssue ? true : record.overtimeStatus !== "Pending"));
+  const selectableRecords = records.filter((record) => record.employeeCorrection?.status !== "Pending" && record.validationStatus !== "Resolved" && (isOvertimeIssue ? record.overtimeStatus === "Pending" : isLeaveAttendanceIssue ? true : record.overtimeStatus !== "Pending"));
   const selectableRecordIds = selectableRecords.map((record) => record.id);
   const selectedVisibleCount = activeSelectedRecordIds.length;
   const allSelectableChecked = selectableRecordIds.length > 0 && selectedVisibleCount === selectableRecordIds.length;
@@ -790,6 +823,11 @@ export function AttendanceValidationPage() {
   }
 
   function handleResolveClick(record: ValidationResponse["records"][number]) {
+    if (record.employeeCorrection?.status === "Pending") {
+      setEmployeeCorrectionRecord(record);
+      setEmployeeCorrectionNote("");
+      return;
+    }
     if (hasLeaveAttendanceValidationIssue(record.validationFlags ?? [])) {
       openPunchResolve(record);
       return;
@@ -829,7 +867,7 @@ export function AttendanceValidationPage() {
       <div className="space-y-6 p-4 md:p-6">
       <div>
         <h1 className="text-2xl font-bold text-foreground">Attendance Validation</h1>
-        <p className="text-sm text-muted-foreground">Review unmatched employees, incomplete punches, and overtime confirmations for {data?.monthLabel ?? metaData?.monthLabel ?? "the selected period"}.</p>
+        <p className="text-sm text-muted-foreground">Review unmatched employees, incomplete punches, and overtime confirmations for {date ? format(new Date(`${date}T00:00:00`), "MMMM d, yyyy") : activeDateFrom ? `${format(new Date(`${activeDateFrom}T00:00:00`), "MMMM d, yyyy")} to ${format(new Date(`${activeDateTo}T00:00:00`), "MMMM d, yyyy")}` : (data?.monthLabel ?? "the latest month")}.</p>
       </div>
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -905,9 +943,13 @@ export function AttendanceValidationPage() {
               value={dateFrom}
               onChange={(nextValue) => {
                 setDateFrom(nextValue);
-                if (nextValue) {
+                if (!nextValue) {
+                  setDateTo("");
+                } else {
                   setDate("");
+                  if (dateTo && nextValue > dateTo) setDateTo("");
                 }
+                setSelectedRecordIds([]);
                 setPage(1);
               }}
             />
@@ -916,9 +958,13 @@ export function AttendanceValidationPage() {
               value={dateTo}
               onChange={(nextValue) => {
                 setDateTo(nextValue);
-                if (nextValue) {
+                if (!nextValue) {
+                  setDateFrom("");
+                } else {
                   setDate("");
+                  if (dateFrom && nextValue < dateFrom) setDateFrom("");
                 }
+                setSelectedRecordIds([]);
                 setPage(1);
               }}
             />
@@ -967,12 +1013,12 @@ export function AttendanceValidationPage() {
                   <TableHead className="w-[24.5%]">Issues</TableHead>
                   <TableHead className="w-24 text-center">OT</TableHead>
                   <TableHead className="w-32 text-center">Status</TableHead>
-                  <TableHead className="w-36 text-right">Action</TableHead>
+                  <TableHead className="w-36 text-center">Action</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {records.map((record) => {
-                  const rowSelectable = canBulkResolve && record.validationStatus !== "Resolved" && (isOvertimeIssue ? record.overtimeStatus === "Pending" : isLeaveAttendanceIssue ? true : record.overtimeStatus !== "Pending");
+                  const rowSelectable = canBulkResolve && record.employeeCorrection?.status !== "Pending" && record.validationStatus !== "Resolved" && (isOvertimeIssue ? record.overtimeStatus === "Pending" : isLeaveAttendanceIssue ? true : record.overtimeStatus !== "Pending");
                   const rowSelected = selectedRecordIds.includes(record.id);
 
                   return (
@@ -1013,8 +1059,8 @@ export function AttendanceValidationPage() {
                         {record.validationStatus === "Resolved" ? <HexagonBadge color="#16a34a">Resolved</HexagonBadge> : <HexagonBadge color="#ca8a04">Pending</HexagonBadge>}
                       </div>
                     </TableCell>
-                    <TableCell className="pl-3 pr-4 text-right">
-                      <div className="flex items-center justify-end gap-1">
+                    <TableCell className="px-3 text-center">
+                      <div className="flex items-center justify-center gap-1">
                         {record.overtimeStatus === "Pending" ? (
                           <>
                             <Button size="sm" className="h-7 bg-green-600 px-2 hover:bg-green-700" onClick={() => overtimeMutation.mutate({ id: record.id, approve: true })}>
@@ -1025,9 +1071,9 @@ export function AttendanceValidationPage() {
                             </Button>
                           </>
                         ) : null}
-                        {record.validationStatus !== "Resolved" && (record.overtimeStatus !== "Pending" || hasLeaveAttendanceValidationIssue(record.validationFlags ?? [])) ? (
+                        {record.validationStatus !== "Resolved" && (record.employeeCorrection?.status === "Pending" || record.overtimeStatus !== "Pending" || hasLeaveAttendanceValidationIssue(record.validationFlags ?? [])) ? (
                           <Button size="sm" variant="outline" onClick={() => handleResolveClick(record)}>
-                            Resolve
+                            {record.employeeCorrection?.status === "Pending" ? "Review request" : "Resolve"}
                           </Button>
                         ) : null}
                       </div>
@@ -1072,6 +1118,36 @@ export function AttendanceValidationPage() {
           </div>
         </CardContent>
       </Card>
+
+      <Dialog open={Boolean(employeeCorrectionRecord)} onOpenChange={(open) => { if (!open && !employeeCorrectionMutation.isPending) setEmployeeCorrectionRecord(null); }}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>Review employee attendance correction</DialogTitle>
+            <DialogDescription>Compare the recorded punches with the employee&apos;s proposal. Attendance changes only after HR approval.</DialogDescription>
+          </DialogHeader>
+          {employeeCorrectionRecord?.employeeCorrection ? (
+            <div className="space-y-4">
+              <div className="text-sm"><span className="font-semibold">{employeeCorrectionRecord.employeeName}</span> · {formatDateShort(employeeCorrectionRecord.date)} · {employeeCorrectionRecord.employeeCorrection.kind}</div>
+              <div className="overflow-x-auto rounded-lg border">
+                <Table>
+                  <TableHeader><TableRow><TableHead></TableHead><TableHead>AM In</TableHead><TableHead>AM Out</TableHead><TableHead>PM In</TableHead><TableHead>PM Out</TableHead></TableRow></TableHeader>
+                  <TableBody>
+                    <TableRow><TableCell className="font-medium">Recorded</TableCell><TableCell>{formatTime12Hour(employeeCorrectionRecord.morningIn)}</TableCell><TableCell>{formatTime12Hour(employeeCorrectionRecord.morningOut)}</TableCell><TableCell>{formatTime12Hour(employeeCorrectionRecord.afternoonIn)}</TableCell><TableCell>{formatTime12Hour(employeeCorrectionRecord.afternoonOut)}</TableCell></TableRow>
+                    <TableRow><TableCell className="font-medium">Proposed</TableCell><TableCell>{formatTime12Hour(employeeCorrectionRecord.employeeCorrection.morningIn)}</TableCell><TableCell>{formatTime12Hour(employeeCorrectionRecord.employeeCorrection.morningOut)}</TableCell><TableCell>{formatTime12Hour(employeeCorrectionRecord.employeeCorrection.afternoonIn)}</TableCell><TableCell>{formatTime12Hour(employeeCorrectionRecord.employeeCorrection.afternoonOut)}</TableCell></TableRow>
+                  </TableBody>
+                </Table>
+              </div>
+              <div className="rounded-lg border bg-muted/20 p-3 text-sm"><p className="font-medium">Employee explanation</p><p className="mt-1 whitespace-pre-wrap text-muted-foreground">{employeeCorrectionRecord.employeeCorrection.reason}</p></div>
+              <div className="space-y-1.5"><Label htmlFor="employee-correction-review-note">HR note (optional)</Label><Input id="employee-correction-review-note" value={employeeCorrectionNote} onChange={(event) => setEmployeeCorrectionNote(event.target.value)} maxLength={1000} placeholder="Reason for your decision" /></div>
+            </div>
+          ) : null}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setEmployeeCorrectionRecord(null)} disabled={employeeCorrectionMutation.isPending}>Cancel</Button>
+            <Button variant="outline" onClick={() => employeeCorrectionMutation.mutate(false)} disabled={employeeCorrectionMutation.isPending}>Reject proposal</Button>
+            <Button onClick={() => employeeCorrectionMutation.mutate(true)} disabled={employeeCorrectionMutation.isPending}>Approve and apply</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={Boolean(punchResolveRecord)} onOpenChange={(open) => { if (!open) { setPunchResolveRecord(null); } }}>
         <DialogContent className="max-w-xl overflow-hidden p-0">
@@ -1399,7 +1475,7 @@ function SearchableValidationFilterSelect({
                 className="h-9 pl-9"
               />
             </div>
-            <div className="max-h-64 overflow-y-auto rounded-md border border-border/60 bg-background">
+            <div className="max-h-64 overflow-x-hidden overflow-y-auto rounded-md border border-border/60 bg-background">
               {visibleOptions.length === 0 ? (
                 <div className="px-3 py-6 text-center text-sm text-muted-foreground">{emptyLabel}</div>
               ) : (
@@ -1419,7 +1495,7 @@ function SearchableValidationFilterSelect({
                       }}
                     >
                       <Check className={cn("h-4 w-4 shrink-0", value === option.value ? "opacity-100" : "opacity-0")} />
-                      <span className="truncate">{option.label}</span>
+                      <span className="min-w-0 flex-1 truncate">{option.label}</span>
                     </button>
                   ))}
                 </div>
@@ -1589,7 +1665,7 @@ function ValidationFilterDateField({ label, value, onChange }: { label: string; 
   const [yearOpen, setYearOpen] = useState(false);
   const years = Array.from({ length: new Date().getFullYear() - MIN_PICKER_YEAR + 1 }, (_, index) => new Date().getFullYear() - index);
 
-  const calendarMonth = isValidDate && parsedDate ? new Date(parsedDate.getFullYear(), parsedDate.getMonth(), 1) : displayMonth;
+  const calendarMonth = displayMonth;
   const activeMonthLabel = MONTH_OPTIONS[calendarMonth.getMonth()];
   const activeYear = calendarMonth.getFullYear();
 
@@ -1682,6 +1758,7 @@ function ValidationFilterDateField({ label, value, onChange }: { label: string; 
               if (!selectedDate) {
                 return;
               }
+              setDisplayMonth(new Date(selectedDate.getFullYear(), selectedDate.getMonth(), 1));
               onChange(format(selectedDate, "yyyy-MM-dd"));
             }}
             hideNavigation
@@ -1699,6 +1776,11 @@ function ValidationFilterDateField({ label, value, onChange }: { label: string; 
             }}
             initialFocus
           />
+          {value ? (
+            <div className="border-t border-border/60 p-2">
+              <Button type="button" variant="ghost" className="w-full justify-start text-muted-foreground" onClick={() => onChange("")}>Clear date</Button>
+            </div>
+          ) : null}
         </PopoverContent>
       </Popover>
     </div>

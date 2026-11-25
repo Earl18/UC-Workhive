@@ -279,6 +279,7 @@ model AttendanceLog {
   validationResolvedBy     String?
   validationResolvedAt     DateTime?
   validationResolutionNote String?
+  employeeCorrection       Json?
   importBatchId            String?
   deletedAt                DateTime?
   deletedByName            String?

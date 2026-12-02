@@ -51,6 +51,7 @@ type ParsedSchedule = {
   endTime: string;
   interviewer: string;
   createdBy: string;
+  moderatorUserId?: string;
   mode: InterviewMode;
   venueOrLink: string;
 };
@@ -186,14 +187,19 @@ function parseSchedule(schedule?: Applicant["schedule"] | null): ParsedSchedule 
     endTime,
     interviewer,
     createdBy,
+    moderatorUserId: legacy.moderatorUserId,
     mode,
     venueOrLink,
   };
 }
 
-function isOwnedByUser(schedule: ParsedSchedule | null, currentUserName: string) {
+function isOwnedByUser(schedule: ParsedSchedule | null, currentUserName: string, currentUserId?: string) {
   if (!schedule) {
     return false;
+  }
+
+  if (schedule.moderatorUserId) {
+    return schedule.moderatorUserId === currentUserId;
   }
 
   return schedule.createdBy === currentUserName || schedule.interviewer === currentUserName;
@@ -240,15 +246,21 @@ export function InterviewSchedulingPage() {
   const interviewApplicants = useMemo(() => {
     return applicants
       .filter((applicant) => applicant.stage === "Interview")
-      .sort((left, right) => applicantDisplayName(left).localeCompare(applicantDisplayName(right)));
+      .sort((left, right) => {
+        const scheduledDateOrder = (right.schedule?.date || "").localeCompare(left.schedule?.date || "");
+        if (scheduledDateOrder !== 0) return scheduledDateOrder;
+        const leftAppliedAt = left.submittedAt || left.appliedDate || "";
+        const rightAppliedAt = right.submittedAt || right.appliedDate || "";
+        return rightAppliedAt.localeCompare(leftAppliedAt) || applicantDisplayName(left).localeCompare(applicantDisplayName(right));
+      });
   }, [applicants]);
 
   const ownScheduledApplicants = useMemo(() => {
     return interviewApplicants
       .map((applicant) => ({ applicant, schedule: parseSchedule(applicant.schedule) }))
-      .filter((entry) => isOwnedByUser(entry.schedule, currentUserName))
+      .filter((entry) => isOwnedByUser(entry.schedule, currentUserName, currentUser?.id))
       .sort((left, right) => `${left.schedule?.date} ${left.schedule?.startTime}`.localeCompare(`${right.schedule?.date} ${right.schedule?.startTime}`));
-  }, [currentUserName, interviewApplicants]);
+  }, [currentUser?.id, currentUserName, interviewApplicants]);
 
   const [deptFilter, setDeptFilter] = useState<string>("All");
   const [positionFilter, setPositionFilter] = useState<string>("All");
@@ -444,7 +456,12 @@ export function InterviewSchedulingPage() {
 
   function openScheduleForDate(applicant: Applicant, date: string) {
     if (isInterviewLocked(applicant)) return;
-    setModal({ applicant, reschedule: Boolean(isOwnedByUser(parseSchedule(applicant.schedule), currentUserName)) });
+    const existingSchedule = parseSchedule(applicant.schedule);
+    if (existingSchedule && !isOwnedByUser(existingSchedule, currentUserName, currentUser?.id)) {
+      toast({ title: "Interview already scheduled", description: `Only ${existingSchedule.interviewer} can reschedule this interview.`, variant: "destructive" });
+      return;
+    }
+    setModal({ applicant, reschedule: Boolean(existingSchedule) });
     setForm(buildForm(applicant, date));
   }
 
@@ -470,7 +487,7 @@ export function InterviewSchedulingPage() {
 
   function openReschedule(applicant: Applicant) {
     const schedule = parseSchedule(applicant.schedule);
-    if (!schedule || !isOwnedByUser(schedule, currentUserName) || isInterviewLocked(applicant)) {
+    if (!schedule || !isOwnedByUser(schedule, currentUserName, currentUser?.id) || isInterviewLocked(applicant)) {
       return;
     }
 
@@ -648,12 +665,13 @@ export function InterviewSchedulingPage() {
           </CardContent>
         </Card>
 
-        <Card className="border-border">
+        <div className="lg:relative lg:min-h-0">
+        <Card className="border-border lg:absolute lg:inset-0 lg:overflow-hidden">
           <CardHeader className="pb-3">
             <CardTitle className="flex items-center gap-2 text-base"><Users className="h-4 w-4 text-primary" /> Interview Table</CardTitle>
-            <CardDescription>Select an Interview-stage applicant, then click a calendar date to assign your own interview slot.</CardDescription>
+            <CardDescription>Select an Interview-stage applicant, then click a calendar date to assign your own interview slot. Existing schedules are shown below.</CardDescription>
           </CardHeader>
-          <CardContent className="space-y-3">
+          <CardContent className="flex min-h-0 flex-1 flex-col gap-3">
             <div className="rounded-lg border border-primary/15 bg-primary/5 px-3 py-2 text-xs text-foreground">
               1. Select an applicant here.
               <br />
@@ -661,13 +679,13 @@ export function InterviewSchedulingPage() {
               <br />
               3. Set a start and end time for your interview.
             </div>
-            <div className="max-h-[420px] space-y-2 overflow-y-auto scroll-thin">
+            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto scroll-thin">
               {interviewApplicants.length === 0 ? (
                 <p className="py-6 text-center text-sm text-muted-foreground">No applicants are currently in the Interview stage.</p>
               ) : (
                 interviewApplicants.map((applicant) => {
                   const schedule = parseSchedule(applicant.schedule);
-                  const ownSchedule = isOwnedByUser(schedule, currentUserName) ? schedule : null;
+                  const ownSchedule = isOwnedByUser(schedule, currentUserName, currentUser?.id) ? schedule : null;
                   const isSelected = applicant.id === effectiveSelectedApplicantId;
 
                   return (
@@ -686,13 +704,13 @@ export function InterviewSchedulingPage() {
                           <div className="flex flex-wrap items-center gap-2">
                             <p className="text-sm font-semibold text-foreground">{applicantDisplayName(applicant)}</p>
                             {isSelected ? <Badge variant="secondary">Selected</Badge> : null}
-                            {isInterviewDone(applicant) ? <Badge variant="outline">Done</Badge> : applicant.interviewEvaluation?.status === "draft" ? <Badge variant="outline">Draft saved</Badge> : ownSchedule ? <Badge variant="outline">Your Schedule</Badge> : <Badge variant="outline">Awaiting Schedule</Badge>}
+                            {isInterviewDone(applicant) ? <Badge variant="outline">Done</Badge> : applicant.interviewEvaluation?.status === "draft" ? <Badge variant="outline">Draft saved</Badge> : ownSchedule ? <Badge variant="outline">Your Schedule</Badge> : schedule ? <Badge variant="outline">Scheduled by {schedule.interviewer}</Badge> : <Badge variant="outline">Awaiting Schedule</Badge>}
                           </div>
                           <p className="truncate text-xs text-muted-foreground">{jobTitleById(jobPostings, applicant.jobId)}</p>
                           <p className="truncate text-xs text-muted-foreground">{jobDepartmentById(jobPostings, applicant.jobId)}</p>
-                          {ownSchedule ? (
+                          {schedule ? (
                             <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-                              <HexagonBadge color="#1d4ed8"><Clock className="h-2.5 w-2.5" /> {formatDateShort(ownSchedule.date)} - {ownSchedule.time}</HexagonBadge>
+                              <HexagonBadge color="#1d4ed8"><Clock className="h-2.5 w-2.5" /> {formatDateShort(schedule.date)} - {schedule.time}</HexagonBadge>
                             </div>
                           ) : null}
                         </div>
@@ -704,6 +722,7 @@ export function InterviewSchedulingPage() {
             </div>
           </CardContent>
         </Card>
+        </div>
       </div>
 
       <Card className="border-border">

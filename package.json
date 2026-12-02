@@ -3,7 +3,6 @@
     "version": "0.2.0",
     "private": true,
     "scripts": {
-        "predev": "prisma generate",
         "dev": "next dev -p 3000",
         "prebuild": "npm run lint && npm run typecheck",
         "build": "next build --webpack && node scripts/prepare-standalone.cjs",

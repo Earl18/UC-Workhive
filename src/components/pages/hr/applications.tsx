@@ -109,6 +109,7 @@ export function ApplicationsPage() {
   const [jobFilter, setJobFilter] = useState<string>("all");
   const [departmentFilter, setDepartmentFilter] = useState<string>("all");
   const [nameFilter, setNameFilter] = useState<string>("all");
+  const [appliedDateFilter, setAppliedDateFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
   const [detailApplicant, setDetailApplicant] = useState<Applicant | null>(null);
   const [downloadingApplicantId, setDownloadingApplicantId] = useState<string | null>(null);
@@ -155,6 +156,10 @@ export function ApplicationsPage() {
       filtered = filtered.filter((applicant) => applicantDisplayName(applicant) === nameFilter);
     }
 
+    if (appliedDateFilter !== "all") {
+      filtered = filtered.filter((applicant) => applicantAppliedDateKey(applicant) === appliedDateFilter);
+    }
+
     const query = search.trim().toLowerCase();
     if (!query) {
       return filtered;
@@ -172,7 +177,7 @@ export function ApplicationsPage() {
         department.includes(query)
       );
     });
-  }, [applicants, jobFilter, departmentFilter, nameFilter, search, jobPostings]);
+  }, [applicants, jobFilter, departmentFilter, nameFilter, appliedDateFilter, search, jobPostings]);
 
   const applicantsByStage = useMemo(() => {
     const grouped: Record<ApplicantStage, Applicant[]> = {
@@ -197,6 +202,10 @@ export function ApplicationsPage() {
 
   const nameOptions = useMemo(() => {
     return Array.from(new Set(applicants.map((applicant) => applicantDisplayName(applicant)).filter(Boolean))).sort((a, b) => a.localeCompare(b));
+  }, [applicants]);
+
+  const appliedDateOptions = useMemo(() => {
+    return Array.from(new Set(applicants.map(applicantAppliedDateKey).filter(Boolean))).sort((a, b) => b.localeCompare(a));
   }, [applicants]);
 
   function openApplicantDetail(applicant: Applicant) {
@@ -321,7 +330,7 @@ export function ApplicationsPage() {
                 </div>
               </div>
             </div>
-            <div className="grid gap-3 md:grid-cols-3">
+            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
               <SearchableFilterSelect
                 label="Job Posting"
                 value={jobFilter}
@@ -351,6 +360,14 @@ export function ApplicationsPage() {
                 options={[{ value: "all", label: "All applicants" }, ...nameOptions.map((name) => ({ value: name, label: name }))]}
                 searchPlaceholder="Search applicant..."
                 emptyLabel="No applicant found."
+              />
+              <SearchableFilterSelect
+                label="Date Applied"
+                value={appliedDateFilter}
+                onValueChange={setAppliedDateFilter}
+                options={[{ value: "all", label: "All dates" }, ...appliedDateOptions.map((date) => ({ value: date, label: formatDate(date) }))]}
+                searchPlaceholder="Search date applied..."
+                emptyLabel="No applied date found."
               />
             </div>
           </div>
@@ -795,6 +812,10 @@ function createStageNumberRecord(defaultValue: number): Record<ApplicantStage, n
 
 function applicantDisplayName(applicant: Applicant) {
   return applicant.fullName ?? applicant.name ?? "Applicant";
+}
+
+function applicantAppliedDateKey(applicant: Applicant) {
+  return (applicant.appliedDate || applicant.submittedAt || "").slice(0, 10);
 }
 
 function stageTransferLabel(stage: ApplicantStage) {

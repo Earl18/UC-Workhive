@@ -255,12 +255,7 @@ export function JobDetailPage() {
         <HoneycombBg />
         <section className="relative overflow-hidden">
           <div className="relative mx-auto max-w-7xl px-4 py-10 sm:px-6 md:py-14">
-            <button onClick={() => setView("public:careers")} className="inline-flex items-center gap-1.5 text-sm text-foreground transition-colors hover:text-primary">
-              <ArrowLeft className="h-4 w-4" />
-              Back to Careers
-            </button>
-
-            <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4 }} className="mt-6 grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_auto]">
+            <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4 }} className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_auto]">
               <div className="text-foreground">
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge className={job.active ? "bg-emerald-100 text-emerald-700 hover:bg-emerald-100" : "bg-slate-200 text-slate-700 hover:bg-slate-200"}>
